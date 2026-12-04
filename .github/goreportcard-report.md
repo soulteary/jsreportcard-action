@@ -1,11 +1,11 @@
 # Go Report Card
 
-**Grade: A+** (98.2%)
+**Grade: A+** (99.4%)
 
 | Metric | Value |
 | ------ | ----- |
 | Files | 20 |
-| Issues | 3 |
+| Issues | 1 |
 
 ## Checks
 
@@ -13,7 +13,7 @@
 | ----- | ----- |
 | gofmt | 100% |
 | go_vet | 100% |
-| gocyclo | 85% |
+| gocyclo | 95% |
 | ineffassign | 100% |
 | license | 100% |
 | misspell | 100% |
@@ -25,10 +25,6 @@
 - `internal/app/app.go`
   - Line 21: cyclomatic complexity 69 for function Run
   - Line 225: cyclomatic complexity 16 for function profileID
-- `internal/report/score.go`
-  - Line 15: cyclomatic complexity 28 for function Finalize
-- `internal/report/render_test.go`
-  - Line 13: cyclomatic complexity 20 for function TestReportFilesAndEscaping
 
 ---
 
