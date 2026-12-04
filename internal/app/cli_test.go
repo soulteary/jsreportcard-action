@@ -190,3 +190,16 @@ func TestSourceSelection(t *testing.T) {
 	}
 	runFixture(t, append(args, "--include", "src/a.js", "--config-mode", "project", "--tsconfigs", " tsconfig.json "), 0)
 }
+
+func TestCLIReportsUnreadableToolkitLock(t *testing.T) {
+	root, args := appFixture(t)
+	lock := filepath.Join(root, "tools", "package-lock.json")
+	if err := os.MkdirAll(lock, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var errs bytes.Buffer
+	code := Run(append(args, "--tool-dir", "tools"), io.Discard, &errs, "test")
+	if code != 2 || !strings.Contains(errs.String(), "package-lock.json") {
+		t.Fatalf("unreadable toolkit lock: exit=%d, stderr=%q", code, errs.String())
+	}
+}

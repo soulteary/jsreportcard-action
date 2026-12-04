@@ -19,123 +19,201 @@ import (
 )
 
 func Run(args []string, out, errout io.Writer, version string) int {
-	fs := flag.NewFlagSet("jsreportcard-cli", flag.ContinueOnError)
-	fs.SetOutput(errout)
-	root := fs.String("directory", ".", "project root")
-	cfg := fs.String("config", "", "JSON config relative to project root")
-	mode := fs.String("mode", "", "standard or typed")
-	badgeLabel := fs.String("badge-label", "js-ts", "badge label: js-ts, js or ts (display only)")
-	configMode := fs.String("config-mode", "", "builtin or project (project executes trusted JS configuration)")
-	node := fs.String("node", "", "Node executable")
-	toolDir := fs.String("tool-dir", "", "installed toolkit directory")
-	includes := fs.String("include", "", "comma-separated relative source files/directories")
-	configs := fs.String("tsconfigs", "", "comma-separated tsconfig paths")
-	output := fs.String("output-dir", ".jsreportcard", "report directory relative to project root")
-	baseline := fs.String("baseline", "", "previous complete compatible JSON report")
-	policy := fs.String("fail-on", "new-errors", "none, errors, new-errors or findings")
-	threshold := fs.Float64("threshold", 0, "minimum score, 0 disables")
-	asJSON := fs.Bool("json", false, "emit JSON, preserving exit codes")
-	ver := fs.Bool("version", false, "print version")
-	if e := fs.Parse(args); e != nil {
+	opts, e := parseOptions(args, errout)
+	if e != nil {
 		if e == flag.ErrHelp {
 			return 0
 		}
 		return 2
 	}
-	if *ver {
+	if opts.ver {
 		fmt.Fprintln(out, version)
 		return 0
 	}
 	fail := func(e error) int { fmt.Fprintln(errout, e); return 2 }
-	if fs.NArg() != 0 {
-		return fail(fmt.Errorf("unexpected positional arguments"))
+	if e = opts.validate(); e != nil {
+		return fail(e)
 	}
-	if math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < 0 || *threshold > 100 {
-		return fail(fmt.Errorf("threshold must be 0..100"))
-	}
-	switch *badgeLabel {
-	case "js-ts", "js", "ts":
-	default:
-		return fail(fmt.Errorf("badge-label must be js-ts, js or ts"))
-	}
-	switch *policy {
-	case "none", "errors", "new-errors", "findings":
-	default:
-		return fail(fmt.Errorf("invalid fail-on policy"))
-	}
-	abs, e := filepath.Abs(*root)
+	abs, e := projectRoot(opts.root)
 	if e != nil {
 		return fail(e)
 	}
-	abs, e = filepath.EvalSymlinks(abs)
+	c, e := opts.loadConfig(abs)
 	if e != nil {
 		return fail(e)
-	}
-	resolve := func(p string) string {
-		if p == "" || filepath.IsAbs(p) {
-			return p
-		}
-		return filepath.Join(abs, p)
-	}
-	c, e := config.Load(resolve(*cfg))
-	if e != nil {
-		return fail(e)
-	}
-	if *mode != "" {
-		c.Mode = *mode
-	}
-	if *configMode != "" {
-		c.ConfigMode = *configMode
-	}
-	if *node != "" {
-		c.Node = *node
-	}
-	if *toolDir != "" {
-		c.ToolDir = *toolDir
-	}
-	if *includes != "" {
-		c.Include = strings.Split(*includes, ",")
-	}
-	if *configs != "" {
-		c.TSConfigs = strings.Split(*configs, ",")
-	}
-	if e = c.Validate(); e != nil {
-		return fail(e)
-	}
-	if strings.ContainsAny(c.Node, "/\\") {
-		c.Node = resolve(c.Node)
-	}
-	if c.ToolDir == "" {
-		executable, _ := os.Executable()
-		c.ToolDir = filepath.Join(filepath.Dir(executable), "tools")
-	} else {
-		c.ToolDir = resolve(c.ToolDir)
-	}
-
-	for i, include := range c.Include {
-		c.Include[i] = strings.TrimSpace(include)
-		p := resolve(c.Include[i])
-		if _, err := project.Relative(abs, p); err != nil {
-			return fail(err)
-		}
-		if _, err := os.Stat(p); err != nil {
-			return fail(fmt.Errorf("invalid include %q: %w", include, err))
-		}
-	}
-	for i, value := range c.TSConfigs {
-		c.TSConfigs[i] = strings.TrimSpace(value)
 	}
 	files, e := project.Discover(abs, c.Exclude)
 	if e != nil {
 		return fail(e)
 	}
+	selected, e := selectSources(abs, files, c.Include)
+	if e != nil {
+		return fail(e)
+	}
+	r, e := analyze(abs, c, selected, opts.badgeLabel)
+	if e != nil {
+		return fail(e)
+	}
+	prior, e := baselineFingerprints(resolvePath(abs, opts.baseline), r)
+	if e != nil {
+		return fail(e)
+	}
+	report.Finalize(abs, &r, prior)
+	outputDir := resolvePath(abs, opts.output)
+	if e = report.Write(outputDir, r); e != nil {
+		return fail(e)
+	}
+	if e = printResult(out, r, outputDir, opts.asJSON); e != nil {
+		return fail(e)
+	}
+	return policyExit(r, opts.policy, opts.threshold)
+}
+
+type cliOptions struct {
+	root       string
+	cfg        string
+	mode       string
+	badgeLabel string
+	configMode string
+	node       string
+	toolDir    string
+	includes   string
+	configs    string
+	output     string
+	baseline   string
+	policy     string
+	threshold  float64
+	asJSON     bool
+	ver        bool
+	positional bool
+}
+
+func parseOptions(args []string, errout io.Writer) (cliOptions, error) {
+	var opts cliOptions
+	fs := flag.NewFlagSet("jsreportcard-cli", flag.ContinueOnError)
+	fs.SetOutput(errout)
+	fs.StringVar(&opts.root, "directory", ".", "project root")
+	fs.StringVar(&opts.cfg, "config", "", "JSON config relative to project root")
+	fs.StringVar(&opts.mode, "mode", "", "standard or typed")
+	fs.StringVar(&opts.badgeLabel, "badge-label", "js-ts", "badge label: js-ts, js or ts (display only)")
+	fs.StringVar(&opts.configMode, "config-mode", "", "builtin or project (project executes trusted JS configuration)")
+	fs.StringVar(&opts.node, "node", "", "Node executable")
+	fs.StringVar(&opts.toolDir, "tool-dir", "", "installed toolkit directory")
+	fs.StringVar(&opts.includes, "include", "", "comma-separated relative source files/directories")
+	fs.StringVar(&opts.configs, "tsconfigs", "", "comma-separated tsconfig paths")
+	fs.StringVar(&opts.output, "output-dir", ".jsreportcard", "report directory relative to project root")
+	fs.StringVar(&opts.baseline, "baseline", "", "previous complete compatible JSON report")
+	fs.StringVar(&opts.policy, "fail-on", "new-errors", "none, errors, new-errors or findings")
+	fs.Float64Var(&opts.threshold, "threshold", 0, "minimum score, 0 disables")
+	fs.BoolVar(&opts.asJSON, "json", false, "emit JSON, preserving exit codes")
+	fs.BoolVar(&opts.ver, "version", false, "print version")
+	e := fs.Parse(args)
+	opts.positional = fs.NArg() != 0
+	return opts, e
+}
+
+func (opts cliOptions) validate() error {
+	if opts.positional {
+		return fmt.Errorf("unexpected positional arguments")
+	}
+	if math.IsNaN(opts.threshold) || math.IsInf(opts.threshold, 0) || opts.threshold < 0 || opts.threshold > 100 {
+		return fmt.Errorf("threshold must be 0..100")
+	}
+	switch opts.badgeLabel {
+	case "js-ts", "js", "ts":
+	default:
+		return fmt.Errorf("badge-label must be js-ts, js or ts")
+	}
+	switch opts.policy {
+	case "none", "errors", "new-errors", "findings":
+	default:
+		return fmt.Errorf("invalid fail-on policy")
+	}
+	return nil
+}
+
+func projectRoot(root string) (string, error) {
+	abs, e := filepath.Abs(root)
+	if e != nil {
+		return "", e
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+func resolvePath(root, path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(root, path)
+}
+
+func normalizeIncludes(abs string, c *config.Config) error {
+	for i, include := range c.Include {
+		c.Include[i] = strings.TrimSpace(include)
+		p := resolvePath(abs, c.Include[i])
+		if _, err := project.Relative(abs, p); err != nil {
+			return err
+		}
+		if _, err := os.Stat(p); err != nil {
+			return fmt.Errorf("invalid include %q: %w", include, err)
+		}
+	}
+	for i, value := range c.TSConfigs {
+		c.TSConfigs[i] = strings.TrimSpace(value)
+	}
+	return nil
+}
+
+func (opts cliOptions) loadConfig(abs string) (config.Config, error) {
+	c, e := config.Load(resolvePath(abs, opts.cfg))
+	if e != nil {
+		return config.Config{}, e
+	}
+	if opts.mode != "" {
+		c.Mode = opts.mode
+	}
+	if opts.configMode != "" {
+		c.ConfigMode = opts.configMode
+	}
+	if opts.node != "" {
+		c.Node = opts.node
+	}
+	if opts.toolDir != "" {
+		c.ToolDir = opts.toolDir
+	}
+	if opts.includes != "" {
+		c.Include = strings.Split(opts.includes, ",")
+	}
+	if opts.configs != "" {
+		c.TSConfigs = strings.Split(opts.configs, ",")
+	}
+	if e := c.Validate(); e != nil {
+		return config.Config{}, e
+	}
+	if strings.ContainsAny(c.Node, "/\\") {
+		c.Node = resolvePath(abs, c.Node)
+	}
+	if c.ToolDir == "" {
+		executable, _ := os.Executable()
+		c.ToolDir = filepath.Join(filepath.Dir(executable), "tools")
+	} else {
+		c.ToolDir = resolvePath(abs, c.ToolDir)
+	}
+
+	if e := normalizeIncludes(abs, &c); e != nil {
+		return config.Config{}, e
+	}
+	return c, nil
+}
+
+func selectSources(abs string, files, includes []string) ([]string, error) {
 	selected := []string{}
 	for _, file := range files {
-		for _, include := range c.Include {
-			path := filepath.Clean(resolve(include))
+		for _, include := range includes {
+			path := filepath.Clean(resolvePath(abs, include))
 			rel, e := project.Relative(abs, path)
 			if e != nil {
-				return fail(e)
+				return nil, e
 			}
 			if rel == "." || file == rel || strings.HasPrefix(file, rel+"/") {
 				selected = append(selected, file)
@@ -144,9 +222,13 @@ func Run(args []string, out, errout io.Writer, version string) int {
 		}
 	}
 	if len(selected) == 0 {
-		return fail(fmt.Errorf("no JS/TS source files selected"))
+		return nil, fmt.Errorf("no JS/TS source files selected")
 	}
-	r := model.Result{BadgeLabel: *badgeLabel, Configuration: c, SchemaVersion: 1, ScoringVersion: 1, Mode: c.Mode, Files: len(selected), Checks: []model.Check{}}
+	return selected, nil
+}
+
+func analyze(abs string, c config.Config, selected []string, badgeLabel string) (model.Result, error) {
+	r := model.Result{BadgeLabel: badgeLabel, Configuration: c, SchemaVersion: 1, ScoringVersion: 1, Mode: c.Mode, Files: len(selected), Checks: []model.Check{}}
 	for _, tool := range []string{"eslint", "prettier"} {
 		r.Checks = append(r.Checks, checker.Run(abs, selected, c, tool))
 	}
@@ -165,9 +247,13 @@ func Run(args []string, out, errout io.Writer, version string) int {
 	}
 	signature, e := profileID(abs, c, r.Checks)
 	if e != nil {
-		return fail(e)
+		return model.Result{}, e
 	}
 	r.Profile = signature
+	return r, nil
+}
+
+func baselineFingerprints(path string, r model.Result) (map[string]int, error) {
 	prior := map[string]int{}
 	currentComplete := true
 	for _, check := range r.Checks {
@@ -175,17 +261,17 @@ func Run(args []string, out, errout io.Writer, version string) int {
 			currentComplete = false
 		}
 	}
-	if *baseline != "" && currentComplete {
-		data, e := os.ReadFile(resolve(*baseline))
+	if path != "" && currentComplete {
+		data, e := os.ReadFile(path)
 		if e != nil {
-			return fail(e)
+			return nil, e
 		}
 		var previous model.Result
 		if e = json.Unmarshal(data, &previous); e != nil {
-			return fail(e)
+			return nil, e
 		}
 		if !previous.Complete || previous.Profile != r.Profile || previous.SchemaVersion != 1 || previous.ScoringVersion != 1 {
-			return fail(fmt.Errorf("baseline must be complete and match effective configuration, runtimes and tool versions"))
+			return nil, fmt.Errorf("baseline must be complete and match effective configuration, runtimes and tool versions")
 		}
 		for _, check := range previous.Checks {
 			for _, d := range check.Diagnostics {
@@ -193,26 +279,30 @@ func Run(args []string, out, errout io.Writer, version string) int {
 			}
 		}
 	}
-	report.Finalize(abs, &r, prior)
-	if e = report.Write(resolve(*output), r); e != nil {
-		return fail(e)
-	}
-	if *asJSON {
+	return prior, nil
+}
+
+func printResult(out io.Writer, r model.Result, outputDir string, asJSON bool) error {
+	if asJSON {
 		encoder := json.NewEncoder(out)
 		encoder.SetIndent("", "  ")
-		if e = encoder.Encode(r); e != nil {
-			return fail(e)
+		if e := encoder.Encode(r); e != nil {
+			return e
 		}
 	} else {
-		fmt.Fprintf(out, "JS/TS Report Card: %s (%s, %s)\nReports: %s\n", r.Grade, r.Mode, r.Status, resolve(*output))
+		fmt.Fprintf(out, "JS/TS Report Card: %s (%s, %s)\nReports: %s\n", r.Grade, r.Mode, r.Status, outputDir)
 	}
+	return nil
+}
+
+func policyExit(r model.Result, policy string, threshold float64) int {
 	if !r.Complete {
 		return 2
 	}
-	violated := *threshold > 0 && r.Score != nil && *r.Score < *threshold
+	violated := threshold > 0 && r.Score != nil && *r.Score < threshold
 	for _, check := range r.Checks {
 		for _, d := range check.Diagnostics {
-			if *policy == "findings" || *policy == "errors" && d.Severity == "error" || *policy == "new-errors" && d.Severity == "error" && d.New {
+			if policy == "findings" || policy == "errors" && d.Severity == "error" || policy == "new-errors" && d.Severity == "error" && d.New {
 				violated = true
 			}
 		}
@@ -222,6 +312,7 @@ func Run(args []string, out, errout io.Writer, version string) int {
 	}
 	return 0
 }
+
 func profileID(root string, c config.Config, checks []model.Check) (string, error) {
 	hash := sha256.New()
 	paths, e := profileInputs(root, c.Exclude, checks)
