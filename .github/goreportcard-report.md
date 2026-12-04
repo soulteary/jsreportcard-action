@@ -24,7 +24,6 @@
 
 - `internal/app/app.go`
   - Line 21: cyclomatic complexity 69 for function Run
-  - Line 225: cyclomatic complexity 16 for function profileID
 
 ---
 
