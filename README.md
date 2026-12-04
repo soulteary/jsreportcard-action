@@ -121,7 +121,7 @@ The `badge_label` option is available from v1.1.0.
 
 ## CLI
 
-Build with Go 1.23+, or extract a prebuilt release archive. The archive includes
+Build with Go 1.27.4+, or extract a prebuilt release archive. The archive includes
 `tools/package.json` and `tools/package-lock.json`; install those dependencies
 next to the binary before use:
 
