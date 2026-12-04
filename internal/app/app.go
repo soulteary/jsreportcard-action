@@ -224,34 +224,11 @@ func Run(args []string, out, errout io.Writer, version string) int {
 }
 func profileID(root string, c config.Config, checks []model.Check) (string, error) {
 	hash := sha256.New()
-	paths := []string{}
-	seen := map[string]bool{}
-	e := filepath.WalkDir(root, func(p string, d os.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		rel, _ := project.Relative(root, p)
-		if rel != "." && project.Excluded(rel, c.Exclude) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		switch d.Name() {
-		case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock":
-			paths = append(paths, p)
-		}
-		return nil
-	})
+	paths, e := profileInputs(root, c.Exclude, checks)
 	if e != nil {
 		return "", e
 	}
-	for _, check := range checks {
-		paths = append(paths, check.ConfigurationFiles...)
-	}
+	seen := map[string]bool{}
 	toolLock := filepath.Join(c.ToolDir, "package-lock.json")
 	if _, e := os.Stat(toolLock); e == nil {
 		data, e := os.ReadFile(toolLock)
@@ -284,4 +261,35 @@ func profileID(root string, c config.Config, checks []model.Check) (string, erro
 		fmt.Fprintf(hash, "%s\x00%s\x00%s\x00", check.Tool, check.Version, check.NodeVersion)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
+func profileInputs(root string, exclude []string, checks []model.Check) ([]string, error) {
+	paths := []string{}
+	e := filepath.WalkDir(root, func(p string, d os.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		rel, _ := project.Relative(root, p)
+		if rel != "." && project.Excluded(rel, exclude) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		switch d.Name() {
+		case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock":
+			paths = append(paths, p)
+		}
+		return nil
+	})
+	if e != nil {
+		return nil, e
+	}
+	for _, check := range checks {
+		paths = append(paths, check.ConfigurationFiles...)
+	}
+	return paths, nil
 }
