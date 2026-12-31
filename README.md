@@ -60,7 +60,7 @@ must run those steps explicitly in an appropriate trusted workflow. See the
 - `mode`: `standard` (default) or `typed`.
 - `badge_label`: `js-ts` (default), `js`, or `ts`; display label only.
 - `config_mode`: `builtin` (default) or `project`.
-- `node_version`: analyzer runtime; default `22`.
+- `node_version`: analyzer runtime; default `24`.
 - `include`: optional comma-separated source directories/files; defaults to JSON
   configuration, or the project root when not configured.
 - `tsconfigs`: optional comma-separated tsconfig paths; defaults to configuration,
@@ -121,7 +121,7 @@ The `badge_label` option is available from v1.1.0.
 
 ## CLI
 
-Build with Go 1.27.4+, or extract a prebuilt release archive. The archive includes
+Build with Go 1.27.5+, or extract a prebuilt release archive. The archive includes
 `tools/package.json` and `tools/package-lock.json`; install those dependencies
 next to the binary before use:
 
@@ -167,7 +167,7 @@ Analysis depth and configuration source are independent:
   trusted. This is environment separation, not a sandbox for hostile configs.
 
 Project dependencies and analyzer dependencies are separate. Initial validation
-uses ESLint 9.39.5, typescript-eslint 8.74.0, TypeScript 6.0.3 and Prettier 3.10.1.
+uses ESLint 9.39.5, typescript-eslint 8.79.0, TypeScript 6.0.3 and Prettier 3.10.3.
 The lockfile fixes transitive toolkit dependencies. Project typed mode requires
 its installed TypeScript version to match the toolkit version; mismatches fail
 explicitly. Legacy `.eslintrc` configurations are not automatically migrated.

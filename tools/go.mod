@@ -1,4 +1,4 @@
 // Keep npm dependency sources outside the parent Go module's ./... traversal.
 module github.com/soulteary/jsreportcard-action/tools
 
-go 1.27.4
+go 1.27.5
